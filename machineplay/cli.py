@@ -22,7 +22,7 @@ def _preflight() -> None:
         if (found := proc.version(argv)) is not None:
             log.info(found)
         else:
-            log.warn(
+            log.warning(
                 f"`{argv[0]}` is not usable — every game will fail until it is "
                 "installed and on PATH"
             )
@@ -45,16 +45,16 @@ def cmd_login(_args: argparse.Namespace) -> None:
     url = f"{WEB_URL}/cli"
     log.info(f"opening {url}")
     log.info("sign in there, generate a token, then paste it below.")
-    try:
-        webbrowser.open(url)
-    except Exception:
-        log.warn(f"could not open a browser — visit {url} yourself")
+    if not webbrowser.open(url):
+        log.warning(f"could not open a browser — visit {url} yourself")
 
     token = log.prompt("paste token")
     if not token:
         log.die("no token entered.", f"generate one at {url}")
     if not token.startswith("mp_"):
-        log.warn("that doesn't look like a machineplay token (they start with 'mp_')")
+        log.warning(
+            "that doesn't look like a machineplay token (they start with 'mp_')"
+        )
 
     try:
         me = api.get_me(token)
@@ -69,7 +69,7 @@ def cmd_login(_args: argparse.Namespace) -> None:
     if upload.docker_login(token, login):
         log.info(f"docker authenticated with {REGISTRY_HOST}")
     else:
-        log.warn(
+        log.warning(
             "docker was not authenticated, so `machineplay upload` can't push yet. "
             "Start docker and run `machineplay login` again."
         )
@@ -82,7 +82,7 @@ def cmd_logout(_args: argparse.Namespace) -> None:
         if upload.docker_logout():
             log.info(f"docker credentials for {REGISTRY_HOST} removed")
     except proc.CommandNotFound as exc:
-        log.warn(f"{exc}, so no docker credentials were removed")
+        log.warning(f"{exc}, so no docker credentials were removed")
 
 
 def cmd_whoami(_args: argparse.Namespace) -> None:

@@ -116,7 +116,7 @@ async def connect_backend_ws(
                         opening=opening,
                     ):
                         if not free_slots:
-                            log.warn(
+                            log.warning(
                                 f"refusing game {log.short(game_id)}: at capacity "
                                 f"({len(games)}/{MAX_GAMES} games)"
                             )
@@ -148,7 +148,7 @@ async def connect_backend_ws(
                     case schemas.StopGame(game_id=game_id):
                         running = games.get(game_id)
                         if running is None:
-                            log.warn(
+                            log.warning(
                                 f"stop game {log.short(game_id)}: not running here"
                             )
                         else:
@@ -187,7 +187,9 @@ async def connect_backend_ws(
             telemetry_task.cancel()
             # The backend aborts these games itself when it sees the disconnect.
             if games:
-                log.warn(f"dropping {len(games)} in-flight game(s) with the connection")
+                log.warning(
+                    f"dropping {len(games)} in-flight game(s) with the connection"
+                )
             for game in games.values():
                 game.task.cancel()
 

@@ -1,5 +1,6 @@
 """Thin HTTP client for the machineplay REST API (CLI login/upload)."""
 
+import contextlib
 from typing import Any, cast
 
 import httpx
@@ -15,11 +16,9 @@ def _raise_for_status(resp: httpx.Response) -> None:
     if resp.is_success:
         return
     message = f"HTTP {resp.status_code}"
-    try:
+    with contextlib.suppress(ValueError, AttributeError):
         body = resp.json()
         message = body.get("error", {}).get("message") or body.get("detail") or message
-    except Exception:
-        pass
     if resp.status_code in (401, 403):
         message = f"{message} — the API token was rejected; run `machineplay login`"
     raise ApiError(message)

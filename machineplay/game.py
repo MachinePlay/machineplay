@@ -617,7 +617,7 @@ class Game:
                 self.status = schemas.GameStatus.ENDED
             else:
                 # An engine fault, not a result: abort, with fastchess's diagnosis.
-                self.log.warn("fastchess produced no usable PGN")
+                self.log.warning("fastchess produced no usable PGN")
                 self.result = "*"
                 pgn_text = ""
                 reason = fault or "engine did not finish the game"

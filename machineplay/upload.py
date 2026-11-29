@@ -56,7 +56,7 @@ def _check_platform() -> None:
     )
     built = result.stdout.strip()
     if not built:
-        log.warn("could not read the built image's platform from `docker inspect`")
+        log.warning("could not read the built image's platform from `docker inspect`")
         return
     if _platform_id(built) != _platform_id(ENGINE_PLATFORM):
         log.die(
@@ -106,7 +106,7 @@ def docker_logout() -> bool:
     result = proc.run(["docker", "logout", REGISTRY_HOST], capture=True)
     if result.returncode != 0:
         detail = result.stderr.strip() or result.stdout.strip()
-        log.warn(f"docker logout failed: {detail or 'no output'}")
+        log.warning(f"docker logout failed: {detail or 'no output'}")
         return False
     return True
 
@@ -163,7 +163,7 @@ def _image_size() -> int:
     try:
         return int(result.stdout.strip())
     except ValueError:
-        log.warn("could not read the image size from `docker inspect`; reporting 0")
+        log.warning("could not read the image size from `docker inspect`; reporting 0")
         return 0
 
 

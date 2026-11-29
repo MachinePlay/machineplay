@@ -43,7 +43,7 @@ class Log:
     def cmd(self, argv: Sequence[str]) -> None:
         self._write(sys.stdout, _paint(f"> {shlex.join(str(a) for a in argv)}", _DIM))
 
-    def warn(self, msg: str) -> None:
+    def warning(self, msg: str) -> None:
         self._write(sys.stderr, _paint(f"warning: {msg}", _YELLOW))
 
     def error(self, msg: str) -> None:
@@ -53,7 +53,7 @@ class Log:
 root = Log()
 info = root.info
 cmd = root.cmd
-warn = root.warn
+warning = root.warning
 error = root.error
 
 

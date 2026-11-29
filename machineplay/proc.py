@@ -41,6 +41,7 @@ def run(
     try:
         return subprocess.run(
             list(argv),
+            check=False,
             input=stdin_text,
             capture_output=capture,
             text=True,
