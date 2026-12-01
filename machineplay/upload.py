@@ -16,7 +16,8 @@ from machineplay.config import ENGINE_PLATFORM, REGISTRY_HOST, UCI_TIMEOUT, WEB_
 LOCAL_TAG = "machineplay-local:latest"
 _ID_NAME_RE = re.compile(r"^id name (.+)$", re.MULTILINE)
 _TAG_RE = re.compile(r"[^a-zA-Z0-9_.-]+")
-# Mirror the backend's app/engines.py, so a bad name fails before a long push.
+# Mirror the backend's app/engines/service.py, so a bad name fails before a
+# long push.
 _ENGINE_NAME_RE = re.compile(r"^[a-z0-9](?:[._-]?[a-z0-9]){0,63}$")
 _VERSION_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$")
 # `docker build` and `docker run` both default to the host's architecture.
