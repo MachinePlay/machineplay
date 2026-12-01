@@ -203,7 +203,7 @@ async def run_forever() -> None:
             "or set MP_TOKEN in the environment",
         )
 
-    ssl_ctx = make_ssl_context()
+    ssl_ctx = make_ssl_context(BACKEND_URL)
     loop = asyncio.get_running_loop()
     delay = RECONNECT_BASE
 

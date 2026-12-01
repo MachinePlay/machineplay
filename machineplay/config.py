@@ -71,8 +71,8 @@ RECONNECT_MAX = float(os.environ.get("RECONNECT_MAX", "30.0"))
 RECONNECT_RESET_AFTER = float(os.environ.get("RECONNECT_RESET_AFTER", "5.0"))
 
 
-def make_ssl_context() -> ssl.SSLContext | None:
-    """TLS context for wss:// backends; None for plain ws://."""
-    if BACKEND_URL.startswith("wss://"):
+def make_ssl_context(url: str) -> ssl.SSLContext | None:
+    """TLS context for a wss:// URL; None for plain ws://."""
+    if url.startswith("wss://"):
         return ssl.create_default_context(cafile=certifi.where())
     return None

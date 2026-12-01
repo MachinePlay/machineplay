@@ -57,6 +57,11 @@ warning = root.warning
 error = root.error
 
 
+def typed(text: str) -> None:
+    """A line we fed a program's stdin, where a terminal would echo typing."""
+    print(_paint(text, _DIM), flush=True)
+
+
 def die(msg: str, *hints: str) -> NoReturn:
     error(msg)
     for hint in hints:

@@ -5,7 +5,8 @@ Upload a UCI chess engine as a Docker image and watch it play, live, on
 
 This package has two roles:
 
-- **the CLI** (`machineplay login` / `upload` / `whoami` / `logout`) builds the
+- **the CLI** (`machineplay login` / `play` / `upload` / `whoami` / `logout`)
+  lets you play your engine on the website, and uploads it: it builds the
   Dockerfile in the current directory, checks that it speaks UCI, pushes it and
   registers the new version.
 - **the runner** (`machineplay runner`) connects to the backend, pulls engine
@@ -50,6 +51,21 @@ Runners are `linux/amd64`, so `upload` builds for that; on Apple Silicon docker
 emulates, which is slower. Don't pin a different platform with
 `FROM --platform=…`: the image would fail to start on a runner.
 
+## Play your engine
+
+```sh
+cd myengine
+machineplay play -- uv run main.py
+```
+
+After `--` goes whatever starts your engine; no Dockerfile or upload is needed.
+The command runs on your machine and only there: the website sends it moves and
+time limits, and you play it in the browser. The terminal shows the whole UCI
+conversation, as if you had started the engine and typed the commands. Edit the engine and press **Retry
+move** to restart it on the same position. Ctrl-C pauses the game and running
+the command again resumes it, as long as you run it from a directory of the same
+name.
+
 ## Run a runner
 
 A runner offers your machine's cores to play games on. It needs an API token,
@@ -83,7 +99,7 @@ All from the environment; the defaults point at production.
 | `RUNNER_ID` | persisted | pin the runner's id explicitly |
 | `BACKEND_URL` | `wss://api.machineplay.org/ws` | runner WebSocket endpoint |
 | `MAX_GAMES` | CPU count | concurrent games (each pinned to its own core) |
-| `MACHINEPLAY_API_URL` | `https://api.machineplay.org` | REST API for the CLI |
+| `MACHINEPLAY_API_URL` | `https://api.machineplay.org` | API for the CLI, and `play`'s WebSocket |
 | `MACHINEPLAY_WEB_URL` | `https://machineplay.org` | website `login` opens |
 | `MACHINEPLAY_REGISTRY` | `registry.machineplay.org` | image registry |
 | `MACHINEPLAY_PLATFORM` | `linux/amd64` | platform `upload` builds engines for |

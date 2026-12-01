@@ -1,8 +1,9 @@
 import argparse
 import asyncio
+import sys
 import webbrowser
 
-from machineplay import __version__, api, credentials, log, proc, upload
+from machineplay import __version__, api, credentials, log, play, proc, upload
 from machineplay.client import run_forever
 from machineplay.config import (
     AVAILABLE_CPUS,
@@ -101,6 +102,10 @@ def cmd_upload(_args: argparse.Namespace) -> None:
     upload.do_upload()
 
 
+def cmd_play(args: argparse.Namespace) -> None:
+    play.do_play(args.engine)
+
+
 def _files_epilog() -> str:
     entries = [
         (str(credentials.config_dir() / "credentials.json"), "API token (`login`)"),
@@ -128,18 +133,31 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("logout", help="forget saved credentials")
     sub.add_parser("whoami", help="show the logged-in user")
     sub.add_parser("upload", help="build & upload the engine in the current directory")
+    sub.add_parser(
+        "play",
+        help="play your engine on the website",
+        usage="machineplay play -- <command that starts your engine>",
+        epilog="example: machineplay play -- uv run main.py",
+    )
     return parser
 
 
 def main() -> None:
     parser = _build_parser()
-    args = parser.parse_args()
+    # Split by hand: argparse would read the engine's own flags as ours.
+    argv = sys.argv[1:]
+    cut = argv.index("--") if "--" in argv else len(argv)
+    args = parser.parse_args(argv[:cut])
+    args.engine = argv[cut + 1 :]
+    if args.engine and args.command != "play":
+        parser.error("only `play` takes a command after `--`")
     handlers = {
         "runner": cmd_runner,
         "login": cmd_login,
         "logout": cmd_logout,
         "whoami": cmd_whoami,
         "upload": cmd_upload,
+        "play": cmd_play,
     }
     if args.command is None:
         parser.print_help()

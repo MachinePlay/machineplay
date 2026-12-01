@@ -69,8 +69,7 @@ def _check_platform() -> None:
 
 
 def _tail(output: str, lines: int = 3) -> str:
-    """The last few lines of output, for a hint. game.py has its own copy, to
-    keep python-chess out of CLI startup."""
+    """The last few lines of output, for a hint."""
     return " / ".join(output.strip().splitlines()[-lines:])
 
 
