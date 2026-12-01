@@ -18,7 +18,7 @@ def _raise_for_status(resp: httpx.Response) -> None:
     message = f"HTTP {resp.status_code}"
     with contextlib.suppress(ValueError, AttributeError):
         body = resp.json()
-        message = body.get("error", {}).get("message") or body.get("detail") or message
+        message = body.get("error", {}).get("message") or message
     if resp.status_code in (401, 403):
         message = f"{message} — the API token was rejected; run `machineplay login`"
     raise ApiError(message)
