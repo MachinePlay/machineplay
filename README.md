@@ -87,6 +87,8 @@ is the same runner.
 | `~/.config/machineplay/runner.json` | this runner's stable id |
 | `~/.docker/config.json` | registry credentials, via `docker login` |
 
+`MACHINEPLAY_CONFIG_DIR` replaces `~/.config/machineplay` for the first two.
+
 `machineplay logout` removes all three (the last one via `docker logout`).
 
 ## Configuration

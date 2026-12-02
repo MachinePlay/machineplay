@@ -12,7 +12,9 @@ class Credentials(NamedTuple):
 
 
 def config_dir() -> Path:
-    """``${XDG_CONFIG_HOME:-~/.config}/machineplay``."""
+    """``$MACHINEPLAY_CONFIG_DIR``, else ``${XDG_CONFIG_HOME:-~/.config}/machineplay``."""
+    if override := os.environ.get("MACHINEPLAY_CONFIG_DIR"):
+        return Path(override)
     base = os.environ.get("XDG_CONFIG_HOME")
     root = Path(base) if base else Path.home() / ".config"
     return root / "machineplay"
