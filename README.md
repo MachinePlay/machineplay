@@ -76,7 +76,7 @@ machineplay runner
 ```
 
 It plays up to `MAX_GAMES` games at once (default: one per core) and reconnects
-on its own. Its id persists in `~/.config/machineplay/runner.json`, so a restart
+on its own; its games play on while it is disconnected. Its id persists in `~/.config/machineplay/runner.json`, so a restart
 is the same runner.
 
 ## Files this writes

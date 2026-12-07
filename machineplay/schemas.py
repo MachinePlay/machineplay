@@ -15,7 +15,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-PROTOCOL = "1.0"
+PROTOCOL = "1.1"
 # The WebSocket close code for "don't reconnect"; the close reason says why.
 REFUSED = 4000
 
@@ -95,12 +95,23 @@ class StopGame(BaseModel):
     game_id: UUID
 
 
+class GameEndAck(BaseModel):
+    """The backend has stored a `game_end` or `game_abort`: the runner stops
+    resending it. Sent for unknown and already finished games too."""
+
+    type: Literal["game_end_ack"] = "game_end_ack"
+    game_id: UUID
+
+
 class Hello(ClientHello):
     type: Literal["hello"] = "hello"
     runner_id: UUID
     name: str
     max_games: int
     hardware: HardwareInfo
+    # Every game it is playing or holds an unacknowledged ending for. A runner
+    # before 1.1 sends none.
+    games: list[UUID] = Field(default_factory=list)
 
 
 class Telemetry(BaseModel):
@@ -194,7 +205,7 @@ class GameAbort(BaseModel):
     detail: str | None = None
 
 
-type BackendMessage = StartGame | StopGame
+type BackendMessage = StartGame | StopGame | GameEndAck
 type GameMessage = (
     RefuseGame | Snapshot | Move | EngineInfo | UciLog | GameEnd | GameAbort
 )

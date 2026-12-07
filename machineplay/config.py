@@ -65,9 +65,12 @@ def pull_ref(repository: str, digest: str) -> str:
 
 
 # Full-jitter backoff. A session that lasted RECONNECT_RESET_AFTER resets it,
-# so a backend hot-reload reconnects quickly.
+# so a backend hot-reload reconnects quickly. For RECONNECT_FAST_FOR after a
+# drop it is capped at RECONNECT_FAST_MAX: games play on meanwhile, unwatched.
 RECONNECT_BASE = float(os.environ.get("RECONNECT_BASE", "0.5"))
 RECONNECT_MAX = float(os.environ.get("RECONNECT_MAX", "30.0"))
+RECONNECT_FAST_MAX = float(os.environ.get("RECONNECT_FAST_MAX", "5.0"))
+RECONNECT_FAST_FOR = float(os.environ.get("RECONNECT_FAST_FOR", "60.0"))
 RECONNECT_RESET_AFTER = float(os.environ.get("RECONNECT_RESET_AFTER", "5.0"))
 
 

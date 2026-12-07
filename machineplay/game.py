@@ -3,6 +3,7 @@ import io
 import os
 import re
 import tempfile
+from collections.abc import Callable
 from typing import cast
 from uuid import UUID
 
@@ -16,6 +17,7 @@ from machineplay.config import (
     ENGINE_MEMORY,
     FASTCHESS_PATH,
     PULL_TIMEOUT,
+    RUNNER_ID,
     pull_ref,
 )
 from machineplay.uci import LOG_BATCH, LOG_INTERVAL, SearchState
@@ -27,6 +29,11 @@ _GO_RE = re.compile(r"^go\b.*\bwtime\s+(\d+).*\bbtime\s+(\d+)")
 _BESTMOVE_RE = re.compile(r"^bestmove\s+([a-h][1-8][a-h][1-8][qrbn]?|0000)\b")
 
 
+# Marks this runner's containers, so the next start can sweep what a killed one
+# left playing.
+CONTAINER_LABEL = "org.machineplay.runner"
+
+
 def docker_run_args(ref: str, name: str, cpu: int) -> str:
     """fastchess `args=` running the engine as a sandboxed container.
 
@@ -35,6 +42,7 @@ def docker_run_args(ref: str, name: str, cpu: int) -> str:
     """
     return (
         f"run --rm -i --network none --name {name} "
+        f"--label {CONTAINER_LABEL}={RUNNER_ID} "
         f"--cpuset-cpus {cpu} --memory {ENGINE_MEMORY} --cpus {ENGINE_CPUS} "
         f"--cap-drop ALL --security-opt no-new-privileges {ref}"
     )
@@ -119,14 +127,27 @@ async def docker_pull(ref: str, logger: log.Log = log.root) -> str | None:
     return None
 
 
-async def docker_rm(name: str, logger: log.Log = log.root) -> None:
+async def docker_rm(*names: str, logger: log.Log = log.root) -> None:
     child = await proc.start(
-        ["docker", "rm", "-f", name],
+        ["docker", "rm", "-f", *names],
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL,
         logger=logger,
     )
     await child.wait()
+
+
+async def remove_leftover_containers() -> None:
+    """Remove the engines a killed run of this runner left playing."""
+    child = await proc.start(
+        ["docker", "ps", "-aq", "--filter", f"label={CONTAINER_LABEL}={RUNNER_ID}"],
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    out, _ = await child.communicate()
+    if ids := out.decode().split():
+        log.warning(f"removing {len(ids)} container(s) left by an earlier run")
+        await docker_rm(*ids)
 
 
 class Game:
@@ -137,7 +158,7 @@ class Game:
         black: schemas.EngineImage,
         base: float,
         increment: float,
-        queue: asyncio.Queue[schemas.RunnerMessage],
+        send: Callable[[schemas.RunnerMessage], None],
         slot: int,
         opening: list[str] | None = None,
     ):
@@ -150,7 +171,7 @@ class Game:
         self.slot = slot
         self.opening = opening or []
         self.log = log.Log(f"game {log.short(game_id)}")
-        self.queue: asyncio.Queue[schemas.RunnerMessage] = queue
+        self.send = send
         self.san_moves: list[str] = []
         # Parallel to san_moves: what the mover's search reported, or None.
         self.evals: list[schemas.SearchInfo | None] = []
@@ -168,14 +189,9 @@ class Game:
             black_clock=self.clocks[chess.BLACK],
         )
 
-    async def send_server(self, message: schemas.RunnerMessage) -> None:
-        await self.queue.put(message)
-
-    async def abort(self, code: schemas.AbortCode, detail: str | None = None) -> None:
+    def abort(self, code: schemas.AbortCode, detail: str | None = None) -> None:
         self.log.info(f"aborted: {code}" + (f" ({detail})" if detail else ""))
-        await self.send_server(
-            schemas.GameAbort(game_id=self.game_id, code=code, detail=detail)
-        )
+        self.send(schemas.GameAbort(game_id=self.game_id, code=code, detail=detail))
 
     async def _stream_log(
         self, log_path: str, proc: asyncio.subprocess.Process, inc: float
@@ -193,7 +209,7 @@ class Game:
         pending: list[schemas.UciLine] = []
         flushed_at = loop.time()
 
-        async def flush_log(force: bool = False) -> None:
+        def flush_log(force: bool = False) -> None:
             nonlocal flushed_at
             now = loop.time()
             if not pending:
@@ -205,9 +221,7 @@ class Game:
                 and now - flushed_at < LOG_INTERVAL
             ):
                 return
-            await self.send_server(
-                schemas.UciLog(game_id=self.game_id, lines=list(pending))
-            )
+            self.send(schemas.UciLog(game_id=self.game_id, lines=list(pending)))
             pending.clear()
             flushed_at = now
 
@@ -225,7 +239,7 @@ class Game:
                 )
             )
 
-        async def on_line(line: str) -> None:
+        def on_line(line: str) -> None:
             nonlocal go_loop_time, go_wtime, go_btime
 
             parsed = _LINE_RE.search(line)
@@ -253,7 +267,7 @@ class Game:
                 if state.should_log(info, now):
                     record(side, False, payload)
                 if state.should_send(info, now):
-                    await self.send_server(
+                    self.send(
                         schemas.EngineInfo(
                             game_id=self.game_id,
                             side="white" if side == chess.WHITE else "black",
@@ -296,7 +310,7 @@ class Game:
             self.evals.append(state.info)
             go_loop_time = None
 
-            await self.send_server(
+            self.send(
                 schemas.Move(
                     game_id=self.game_id,
                     ply=ply,
@@ -308,7 +322,7 @@ class Game:
                     analysis=state.info,
                 )
             )
-            await flush_log(force=True)
+            flush_log(force=True)
 
         with open(log_path) as f:
             while True:
@@ -316,14 +330,14 @@ class Game:
                 if not line:
                     if proc.returncode is not None:
                         for line in f:
-                            await on_line(line)
-                        await flush_log(force=True)
+                            on_line(line)
+                        flush_log(force=True)
                         break
-                    await flush_log()
+                    flush_log()
                     await asyncio.sleep(0.005)
                     continue
-                await on_line(line)
-                await flush_log()
+                on_line(line)
+                flush_log()
 
     async def play_game(self) -> None:
         base, inc = self.base, self.increment
@@ -335,7 +349,7 @@ class Game:
             book_pgn = opening_pgn(self.opening) if self.opening else None
         except ValueError as exc:
             self.log.error(f"bad opening line: {exc}")
-            await self.abort(schemas.AbortCode.INVALID_OPENING)
+            self.abort(schemas.AbortCode.INVALID_OPENING)
             return
         for uci in self.opening:
             move = chess.Move.from_uci(uci)
@@ -343,7 +357,7 @@ class Game:
             self.board.push(move)
             self.evals.append(None)
 
-        await self.send_server(self.snapshot())
+        self.send(self.snapshot())
 
         white_ref = pull_ref(self.white.repository, self.white.digest)
         black_ref = pull_ref(self.black.repository, self.black.digest)
@@ -352,7 +366,7 @@ class Game:
         for ref in dict.fromkeys((white_ref, black_ref)):
             if (err := await docker_pull(ref, self.log)) is not None:
                 self.log.error(f"pull failed for {ref}: {err}")
-                await self.abort(schemas.AbortCode.IMAGE_PULL_FAILED)
+                self.abort(schemas.AbortCode.IMAGE_PULL_FAILED)
                 return
 
         pgn_text = ""
@@ -426,8 +440,7 @@ class Game:
                     fastchess.kill()
                     await fastchess.wait()
                 # Killing fastchess orphans its `docker run` containers.
-                await docker_rm(white_container, self.log)
-                await docker_rm(black_container, self.log)
+                await docker_rm(white_container, black_container, logger=self.log)
 
             # Against hung containers: 300 moves a side plus startup slack.
             wallclock = 2 * (base + 300 * inc) + 120
@@ -439,7 +452,7 @@ class Game:
             except TimeoutError:
                 self.log.error(f"exceeded wallclock ({wallclock:.0f}s)")
                 await _kill_fastchess()
-                await self.abort(schemas.AbortCode.WALLCLOCK_TIMEOUT)
+                self.abort(schemas.AbortCode.WALLCLOCK_TIMEOUT)
                 return
             except asyncio.CancelledError:
                 await _kill_fastchess()
@@ -465,7 +478,7 @@ class Game:
         if game_obj is None or result not in ("1-0", "0-1", "1/2-1/2"):
             # An engine fault, not a result: abort, with fastchess's diagnosis.
             self.log.warning("fastchess produced no result")
-            await self.abort(
+            self.abort(
                 schemas.AbortCode.ENGINE_FAILED,
                 fault or "engine did not finish the game",
             )
@@ -476,7 +489,7 @@ class Game:
             f"ended {result} plies={self.board.ply()}"
             + (f" ({reason})" if reason else "")
         )
-        await self.send_server(
+        self.send(
             schemas.GameEnd(
                 game_id=self.game_id,
                 result=cast(schemas.Result, result),
