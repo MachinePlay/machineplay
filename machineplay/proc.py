@@ -58,9 +58,13 @@ async def start(
     stderr: int | None = None,
     logger: log.Log = log.root,
 ) -> asyncio.subprocess.Process:
+    """In a session of its own, so a Ctrl-C in the terminal reaches only the
+    runner, which drains rather than killing its games."""
     logger.cmd(argv)
     try:
-        return await asyncio.create_subprocess_exec(*argv, stdout=stdout, stderr=stderr)
+        return await asyncio.create_subprocess_exec(
+            *argv, stdout=stdout, stderr=stderr, start_new_session=True
+        )
     except FileNotFoundError:
         raise CommandNotFound(argv[0]) from None
 

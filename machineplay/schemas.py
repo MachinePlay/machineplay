@@ -15,7 +15,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-PROTOCOL = "1.1"
+PROTOCOL = "1.2"
 # The WebSocket close code for "don't reconnect"; the close reason says why.
 REFUSED = 4000
 
@@ -112,6 +112,15 @@ class Hello(ClientHello):
     # Every game it is playing or holds an unacknowledged ending for. A runner
     # before 1.1 sends none.
     games: list[UUID] = Field(default_factory=list)
+    # 1.2: it is draining, as a `draining` message would say.
+    draining: bool = False
+
+
+class Draining(BaseModel):
+    """The runner takes no new games, refusing any `start_game`, and exits once
+    the ones it plays have ended. Resent on every connect while it lasts (1.2)."""
+
+    type: Literal["draining"] = "draining"
 
 
 class Telemetry(BaseModel):
@@ -209,7 +218,7 @@ type BackendMessage = StartGame | StopGame | GameEndAck
 type GameMessage = (
     RefuseGame | Snapshot | Move | EngineInfo | UciLog | GameEnd | GameAbort
 )
-type RunnerMessage = Hello | Telemetry | GameMessage
+type RunnerMessage = Hello | Telemetry | Draining | GameMessage
 
 _backend: TypeAdapter[BackendMessage] = TypeAdapter(
     Annotated[BackendMessage, Field(discriminator="type")]
@@ -218,6 +227,7 @@ _runner: TypeAdapter[RunnerMessage] = TypeAdapter(
     Annotated[
         Hello
         | Telemetry
+        | Draining
         | RefuseGame
         | Snapshot
         | Move

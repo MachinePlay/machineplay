@@ -1,6 +1,7 @@
 import asyncio
 import os
 import random
+import signal
 import socket
 import ssl
 from collections.abc import Callable
@@ -25,6 +26,8 @@ from machineplay.config import (
 from machineplay.game import Game, remove_leftover_containers
 
 _RETRYABLE = (OSError, ConnectionClosed, InvalidHandshake, TimeoutError)
+# Seconds in which a second signal is the first one again.
+SIGNAL_ECHO = 1.0
 
 
 class Games:
@@ -42,6 +45,9 @@ class Games:
             UUID, tuple[schemas.Snapshot, schemas.GameEnd | schemas.GameAbort]
         ] = {}
         self._outbox: asyncio.Queue[schemas.RunnerMessage] | None = None
+        self.draining = False
+        # Set once draining and nothing is left to play or report.
+        self.drained = asyncio.Event()
 
     def send(self, message: schemas.RunnerMessage) -> None:
         if isinstance(message, schemas.GameEnd | schemas.GameAbort):
@@ -56,6 +62,9 @@ class Games:
     def attach(self, outbox: asyncio.Queue[schemas.RunnerMessage]) -> None:
         # No await in here, so no event falls between a snapshot and the next.
         self._outbox = outbox
+        if self.draining:
+            # The hello may predate the drain.
+            outbox.put_nowait(schemas.Draining())
         for game in self.running.values():
             outbox.put_nowait(game.snapshot())
         for final, ending in self.unacked.values():
@@ -69,6 +78,9 @@ class Games:
         game_id = start.game_id
         if game_id in self.running or game_id in self.unacked:
             log.info(f"game {log.short(game_id)} is already here")
+            return
+        if self.draining:
+            self.send(schemas.RefuseGame(game_id=game_id, reason="runner is draining"))
             return
         if not self.free_slots:
             log.warning(
@@ -103,6 +115,23 @@ class Games:
 
     def ack(self, game_id: UUID) -> None:
         self.unacked.pop(game_id, None)
+        self._check_drained()
+
+    def drain(self) -> None:
+        """Take no new games, and set `drained` once every game has ended and
+        the backend has its result."""
+        self.draining = True
+        self.send(schemas.Draining())
+        if self.running:
+            log.info(
+                f"draining: exiting once {len(self.running)} game(s) end; "
+                "interrupt again to stop them now"
+            )
+        self._check_drained()
+
+    def _check_drained(self) -> None:
+        if self.draining and not self.running and not self.unacked:
+            self.drained.set()
 
     def _done(self, task: asyncio.Task[None], game_id: UUID) -> None:
         """Report an abort if the game was cancelled or crashed, otherwise the
@@ -125,6 +154,7 @@ class Games:
                 )
             )
         self.free_slots.add(self.running.pop(game_id).slot)
+        self._check_drained()
 
     async def cancel_all(self) -> None:
         """Stop every game and wait for its containers to go."""
@@ -161,6 +191,7 @@ async def connect_backend_ws(
             max_games=MAX_GAMES,
             hardware=hardware.read_hardware(),
             games=games.listed(),
+            draining=games.draining,
         )
         await ws.send(hello.model_dump_json())
         log.info(f"connected as runner '{hello.name}' ({RUNNER_ID})")
@@ -226,51 +257,82 @@ async def run_forever() -> None:
     except proc.CommandNotFound as exc:
         log.warning(f"{exc}: {exc.hint}")
 
+    games = Games()
+    # Stop now, games and all: the second signal.
+    forced = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    drained_at = 0.0
+
+    def on_signal() -> None:
+        nonlocal drained_at
+        if not games.draining:
+            drained_at = loop.time()
+            games.drain()
+        # `uv run` forwards the terminal's Ctrl-C, which reached us too.
+        elif loop.time() - drained_at > SIGNAL_ECHO:
+            log.warning("stopping now: cancelling games")
+            forced.set()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, on_signal)
+    tasks = [
+        asyncio.create_task(_stay_connected(token, games)),
+        asyncio.create_task(games.drained.wait()),
+        asyncio.create_task(forced.wait()),
+    ]
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await games.cancel_all()
+    log.info("drained: every game has ended" if games.drained.is_set() else "stopped")
+
+
+async def _stay_connected(token: str, games: Games) -> None:
+    """Connect, and reconnect after every drop; returns on a clean close."""
     ssl_ctx = make_ssl_context(BACKEND_URL)
     loop = asyncio.get_running_loop()
-    games = Games()
     delay = RECONNECT_BASE
     lost_at: float | None = None
+    while True:
+        connected_at: float | None = None
 
-    try:
-        while True:
-            connected_at: float | None = None
+        def on_connected() -> None:
+            nonlocal connected_at
+            connected_at = loop.time()
 
-            def on_connected() -> None:
-                nonlocal connected_at
-                connected_at = loop.time()
+        try:
+            await connect_backend_ws(ssl_ctx, token, games, on_connected)
+            return  # only on a clean close
+        except InvalidStatus as exc:
+            # A rejected token won't start working on retry.
+            if exc.response.status_code in (401, 403):
+                log.die(
+                    f"the backend rejected this runner's API token "
+                    f"(HTTP {exc.response.status_code}).",
+                    "run `machineplay login` again, or fix MP_TOKEN",
+                )
+            log.error(f"handshake failed: HTTP {exc.response.status_code}")
+        except _RETRYABLE as exc:
+            if (
+                isinstance(exc, ConnectionClosed)
+                and exc.rcvd is not None
+                and exc.rcvd.code == schemas.REFUSED
+            ):
+                log.die(f"the backend refused this runner: {exc.rcvd.reason}")
+            log.error(f"connection lost: {type(exc).__name__}: {exc}")
 
-            try:
-                await connect_backend_ws(ssl_ctx, token, games, on_connected)
-                return  # only on a clean close
-            except InvalidStatus as exc:
-                # A rejected token won't start working on retry.
-                if exc.response.status_code in (401, 403):
-                    log.die(
-                        f"the backend rejected this runner's API token "
-                        f"(HTTP {exc.response.status_code}).",
-                        "run `machineplay login` again, or fix MP_TOKEN",
-                    )
-                log.error(f"handshake failed: HTTP {exc.response.status_code}")
-            except _RETRYABLE as exc:
-                if (
-                    isinstance(exc, ConnectionClosed)
-                    and exc.rcvd is not None
-                    and exc.rcvd.code == schemas.REFUSED
-                ):
-                    log.die(f"the backend refused this runner: {exc.rcvd.reason}")
-                log.error(f"connection lost: {type(exc).__name__}: {exc}")
-
-            now = loop.time()
-            if connected_at is not None:
-                lost_at = now
-                # A healthy session resets backoff, so a hot-reload reconnects fast.
-                if now - connected_at >= RECONNECT_RESET_AFTER:
-                    delay = RECONNECT_BASE
-            fast = lost_at is not None and now - lost_at < RECONNECT_FAST_FOR
-            wait = random.uniform(0, min(delay, RECONNECT_FAST_MAX) if fast else delay)
-            log.info(f"reconnecting in {wait:.1f}s")
-            await asyncio.sleep(wait)
-            delay = min(delay * 2, RECONNECT_MAX)
-    finally:
-        await games.cancel_all()
+        now = loop.time()
+        if connected_at is not None:
+            lost_at = now
+            # A healthy session resets backoff, so a hot-reload reconnects fast.
+            if now - connected_at >= RECONNECT_RESET_AFTER:
+                delay = RECONNECT_BASE
+        fast = lost_at is not None and now - lost_at < RECONNECT_FAST_FOR
+        wait = random.uniform(0, min(delay, RECONNECT_FAST_MAX) if fast else delay)
+        log.info(f"reconnecting in {wait:.1f}s")
+        await asyncio.sleep(wait)
+        delay = min(delay * 2, RECONNECT_MAX)

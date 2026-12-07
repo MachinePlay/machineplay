@@ -76,8 +76,11 @@ machineplay runner
 ```
 
 It plays up to `MAX_GAMES` games at once (default: one per core) and reconnects
-on its own; its games play on while it is disconnected. Its id persists in `~/.config/machineplay/runner.json`, so a restart
-is the same runner.
+on its own; its games play on while it is disconnected. Its id persists in
+`~/.config/machineplay/runner.json`, so a restart is the same runner.
+
+Ctrl-C or SIGTERM drains it: it takes no new games and exits once the ones it
+plays have ended. A second one stops them at once.
 
 ## Files this writes
 
