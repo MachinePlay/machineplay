@@ -13,7 +13,7 @@ from enum import StrEnum
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 PROTOCOL = "1.2"
 # The WebSocket close code for "don't reconnect"; the close reason says why.
@@ -39,6 +39,9 @@ class SearchInfo(BaseModel):
     Scores are from the searching side's point of view, `score_cp` or
     `score_mate` but never both. `pv` is capped.
     """
+
+    # The backend's API returns it: see its `ResponseModel`.
+    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
 
     depth: int | None = None
     seldepth: int | None = None
