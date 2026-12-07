@@ -20,7 +20,7 @@ import chess.engine
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
-from machineplay import credentials, log, proc, schemas
+from machineplay import __version__, credentials, log, proc, schemas
 from machineplay import play_protocol as protocol
 from machineplay.config import (
     API_BASE_URL,
@@ -245,7 +245,9 @@ class Host:
 async def _serve(ws: ClientConnection, host: Host, name: str, announce: bool) -> None:
     """One connection: answer searches until it drops."""
     await ws.send(
-        protocol.Hello(protocol=protocol.PROTOCOL, name=name).model_dump_json()
+        protocol.Hello(
+            protocol=schemas.PROTOCOL, version=__version__, name=name
+        ).model_dump_json()
     )
 
     async def receiver() -> None:
@@ -319,7 +321,7 @@ async def _play(command: Sequence[str], token: str) -> None:
                 if (
                     isinstance(exc, ConnectionClosed)
                     and exc.rcvd is not None
-                    and exc.rcvd.code == protocol.REFUSED
+                    and exc.rcvd.code == schemas.REFUSED
                 ):
                     log.die(exc.rcvd.reason)
                 log.error(f"connection lost: {type(exc).__name__}: {exc}")

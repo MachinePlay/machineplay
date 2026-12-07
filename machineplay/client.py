@@ -10,7 +10,7 @@ from uuid import UUID
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
-from machineplay import credentials, hardware, log, proc, schemas
+from machineplay import __version__, credentials, hardware, log, proc, schemas
 from machineplay.config import (
     BACKEND_URL,
     MAX_GAMES,
@@ -76,6 +76,8 @@ async def connect_backend_ws(
     headers = {"Authorization": f"Bearer {token}"}
     async with connect(BACKEND_URL, ssl=ssl_ctx, additional_headers=headers) as ws:
         hello = schemas.Hello(
+            protocol=schemas.PROTOCOL,
+            version=__version__,
             runner_id=RUNNER_ID,
             name=socket.gethostname(),
             max_games=MAX_GAMES,
@@ -212,6 +214,12 @@ async def run_forever() -> None:
                 )
             log.error(f"handshake failed: HTTP {exc.response.status_code}")
         except _RETRYABLE as exc:
+            if (
+                isinstance(exc, ConnectionClosed)
+                and exc.rcvd is not None
+                and exc.rcvd.code == schemas.REFUSED
+            ):
+                log.die(f"the backend refused this runner: {exc.rcvd.reason}")
             log.error(f"connection lost: {type(exc).__name__}: {exc}")
 
         # A healthy session resets backoff, so a hot-reload reconnects fast.

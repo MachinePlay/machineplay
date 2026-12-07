@@ -1,7 +1,7 @@
 """Messages between `machineplay play` and the backend's `/play/ws`.
 
 The host gets moves and time limits, never a command to run. Both sides skip
-messages they don't know, so either may be the newer one.
+messages they don't know; `schemas.PROTOCOL` versions this socket too.
 """
 
 from typing import Annotated, Literal
@@ -9,16 +9,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-from machineplay.schemas import SearchInfo, UciLine
-
-PROTOCOL = 1
-# The WebSocket close code for "don't reconnect"; the close reason says why.
-REFUSED = 4000
+from machineplay.schemas import ClientHello, SearchInfo, UciLine
 
 
-class Hello(BaseModel):
+class Hello(ClientHello):
     type: Literal["hello"] = "hello"
-    protocol: int
     # Names the engine on the page, and picks the game to resume.
     name: str = Field(min_length=1, max_length=100)
 

@@ -1,6 +1,10 @@
 """Messages between a runner and the backend's `/ws`: JSON text frames,
 discriminated on `type`. Both sides skip messages they don't know.
 
+`PROTOCOL` versions this socket and `/play/ws` together: a new message, command
+or optional field bumps the minor, anything else the major
+(`backend/docs/STREAMING.md`, P6–P9).
+
 A `ply` is the number of plies played before the move, search or log line it
 belongs to: a game's first move has ply 0.
 """
@@ -10,6 +14,23 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+
+PROTOCOL = "1.0"
+# The WebSocket close code for "don't reconnect"; the close reason says why.
+REFUSED = 4000
+
+
+def protocol_tuple(version: str) -> tuple[int, int]:
+    major, minor = version.split(".")
+    return int(major), int(minor)
+
+
+class ClientHello(BaseModel):
+    """What the first message on either socket carries."""
+
+    protocol: str = Field(pattern=r"^\d+\.\d+$")
+    # The machineplay package's, for display only.
+    version: str = Field(max_length=50)
 
 
 class SearchInfo(BaseModel):
@@ -74,7 +95,7 @@ class StopGame(BaseModel):
     game_id: UUID
 
 
-class Hello(BaseModel):
+class Hello(ClientHello):
     type: Literal["hello"] = "hello"
     runner_id: UUID
     name: str
