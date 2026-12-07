@@ -77,7 +77,8 @@ def termination(game_obj: chess.pgn.Game) -> str | None:
 
         Ke6 {0.00/245 0.003s, tl=1.954s, Draw by 3-fold repetition} 1/2-1/2
     """
-    field = game_obj.end().comment.rsplit(",", 1)[-1].strip()
+    comments = game_obj.end().comments
+    field = comments[-1].rsplit(",", 1)[-1].strip() if comments else ""
     if field[:1].isalpha() and not field.startswith("tl="):
         return field[0].lower() + field[1:]
     header = game_obj.headers.get("Termination")
