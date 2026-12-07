@@ -1,48 +1,15 @@
+"""Messages between a runner and the backend's `/ws`: JSON text frames,
+discriminated on `type`. Both sides skip messages they don't know.
+
+A `ply` is the number of plies played before the move, search or log line it
+belongs to: a game's first move has ply 0.
+"""
+
 from enum import StrEnum
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, TypeAdapter
-
-
-class EngineConfig(BaseModel):
-    name: str
-    # The runner pulls `<registry>/<repository>@<digest>`.
-    repository: str
-    digest: str
-
-
-class StartGame(BaseModel):
-    cmd: Literal["start_game"] = "start_game"
-    game_id: UUID
-    white: EngineConfig
-    black: EngineConfig
-    # "base+inc" in seconds; the default lives in the backend's settings.tc.
-    tc: str
-    # UCI moves from the standard start position, dealt from a backend book.
-    opening: list[str] = Field(default_factory=list)
-
-
-class StopGame(BaseModel):
-    cmd: Literal["stop_game"] = "stop_game"
-    game_id: UUID
-
-
-class Terminate(BaseModel):
-    cmd: Literal["exit"] = "exit"
-
-
-type ServerCommandType = StartGame | StopGame | Terminate
-ServerCommand = Annotated[ServerCommandType, Field(discriminator="cmd")]
-server_adapter: TypeAdapter[ServerCommandType] = TypeAdapter(ServerCommand)
-
-
-class GameStatus(StrEnum):
-    # Not yet dispatched to a runner; backend-only.
-    PENDING = "pending"
-    PLAYING = "playing"
-    ENDED = "ended"
-    ABORTED = "aborted"
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 
 class SearchInfo(BaseModel):
@@ -64,7 +31,7 @@ class SearchInfo(BaseModel):
 
 class UciLine(BaseModel):
     """One line of the UCI conversation. `sent` is True for what fastchess sent
-    the engine; `ply` is the game's ply when it was logged."""
+    the engine."""
 
     side: Literal["white", "black"]
     sent: bool
@@ -72,113 +39,174 @@ class UciLine(BaseModel):
     ply: int
 
 
-class FenEvent(BaseModel):
-    type: Literal["fen"] = "fen"
-    fen: str
-    ply: int
-    white_name: str | None
-    black_name: str | None
-    moves: list[str]
-    # Parallel to `moves`.
-    evals: list[SearchInfo | None] = Field(default_factory=list)
-    white_clock: float
-    black_clock: float
-    result: str | None
-    status: GameStatus
-    game_id: UUID | None
-
-
-class GameStartEvent(BaseModel):
-    type: Literal["game_start"] = "game_start"
-    white_name: str | None
-    black_name: str | None
-    game_id: UUID | None
-
-
-class MoveEvent(BaseModel):
-    type: Literal["move"] = "move"
-    uci: str
-    san: str
-    from_square: str
-    to_square: str
-    fen: str
-    ply: int
-    white_clock: float
-    black_clock: float
-    # The mover's last search before `bestmove`.
-    analysis: SearchInfo | None = None
-
-
-class EngineInfoEvent(BaseModel):
-    """A search in progress. Throttled and never persisted: the MoveEvent's
-    `analysis` supersedes it."""
-
-    type: Literal["engine_info"] = "engine_info"
-    side: Literal["white", "black"]
-    ply: int
-    info: SearchInfo
-
-
-class UciLogEvent(BaseModel):
-    """A batch of UCI transcript lines; the backend keeps only a tail."""
-
-    type: Literal["uci_log"] = "uci_log"
-    lines: list[UciLine]
-
-
-class GameEndEvent(BaseModel):
-    type: Literal["game_end"] = "game_end"
-    result: str | None
-    pgn: str | None = None
-    # ABORTED for games cut short; standings count only ENDED.
-    status: GameStatus = GameStatus.ENDED
-    # "time forfeit", "cancelled", …
-    reason: str | None = None
-
-
-GameStreamEvent = Annotated[
-    FenEvent
-    | GameStartEvent
-    | MoveEvent
-    | EngineInfoEvent
-    | UciLogEvent
-    | GameEndEvent,
-    Field(discriminator="type"),
-]
-
-
 class HardwareInfo(BaseModel):
-    """Static hardware a runner reports in its Introduction."""
-
     cpu_model: str
     cpu_physical_cores: int
     cpu_logical_cores: int
     ram_total_bytes: int
 
 
-class Introduction(BaseModel):
-    cmd: Literal["intro"] = "intro"
+class EngineImage(BaseModel):
+    # For the runner's logs only.
+    name: str
+    # The runner pulls `<registry>/<repository>@<digest>`.
+    repository: str
+    digest: str
+
+
+class StartGame(BaseModel):
+    type: Literal["start_game"] = "start_game"
+    game_id: UUID
+    white: EngineImage
+    black: EngineImage
+    # Seconds.
+    base: float
+    increment: float
+    # UCI, from the standard start position.
+    opening: list[str] = Field(default_factory=list)
+
+
+class StopGame(BaseModel):
+    """The runner answers with a `game_abort`, code `stopped`, once its
+    containers are gone."""
+
+    type: Literal["stop_game"] = "stop_game"
+    game_id: UUID
+
+
+class Hello(BaseModel):
+    type: Literal["hello"] = "hello"
     runner_id: UUID
     name: str
     max_games: int
     hardware: HardwareInfo
 
 
-class GameEvent(BaseModel):
-    cmd: Literal["game_event"] = "game_event"
-    game_id: UUID
-    event: GameStreamEvent
-
-
 class Telemetry(BaseModel):
-    """Live utilization a runner reports periodically; never persisted."""
-
-    cmd: Literal["telemetry"] = "telemetry"
+    type: Literal["telemetry"] = "telemetry"
     cpu_percent: float
     ram_used_bytes: int
     ram_percent: float
 
 
-type ClientCommandType = Introduction | GameEvent | Telemetry
-ClientCommand = Annotated[ClientCommandType, Field(discriminator="cmd")]
-client_adapter: TypeAdapter[ClientCommandType] = TypeAdapter(ClientCommand)
+class RefuseGame(BaseModel):
+    """A `start_game` the runner won't play: the game never started."""
+
+    type: Literal["refuse_game"] = "refuse_game"
+    game_id: UUID
+    reason: str
+
+
+class Snapshot(BaseModel):
+    """The whole game so far."""
+
+    type: Literal["snapshot"] = "snapshot"
+    game_id: UUID
+    fen: str
+    san: list[str]
+    # Parallel to `san`: the mover's last search, if it reported one.
+    evals: list[SearchInfo | None]
+    white_clock: float
+    black_clock: float
+
+
+class Move(BaseModel):
+    type: Literal["move"] = "move"
+    game_id: UUID
+    ply: int
+    uci: str
+    san: str
+    # After the move.
+    fen: str
+    white_clock: float
+    black_clock: float
+    # The mover's last search before `bestmove`.
+    analysis: SearchInfo | None = None
+
+
+class EngineInfo(BaseModel):
+    """A search in progress; the `move` that ends it carries the last one."""
+
+    type: Literal["engine_info"] = "engine_info"
+    game_id: UUID
+    side: Literal["white", "black"]
+    ply: int
+    info: SearchInfo
+
+
+class UciLog(BaseModel):
+    type: Literal["uci_log"] = "uci_log"
+    game_id: UUID
+    lines: list[UciLine]
+
+
+type Result = Literal["1-0", "0-1", "1/2-1/2"]
+
+
+class GameEnd(BaseModel):
+    """The game was played out."""
+
+    type: Literal["game_end"] = "game_end"
+    game_id: UUID
+    result: Result
+    # "time forfeit", "draw by 3-fold repetition", …
+    termination: str | None = None
+    pgn: str
+
+
+class AbortCode(StrEnum):
+    STOPPED = "stopped"
+    INVALID_OPENING = "invalid_opening"
+    IMAGE_PULL_FAILED = "image_pull_failed"
+    WALLCLOCK_TIMEOUT = "wallclock_timeout"
+    ENGINE_FAILED = "engine_failed"
+    RUNNER_ERROR = "runner_error"
+
+
+class GameAbort(BaseModel):
+    """The game started but has no result."""
+
+    type: Literal["game_abort"] = "game_abort"
+    game_id: UUID
+    # An `AbortCode`; a string, so a newer runner's code still parses.
+    code: str
+    detail: str | None = None
+
+
+type BackendMessage = StartGame | StopGame
+type GameMessage = (
+    RefuseGame | Snapshot | Move | EngineInfo | UciLog | GameEnd | GameAbort
+)
+type RunnerMessage = Hello | Telemetry | GameMessage
+
+_backend: TypeAdapter[BackendMessage] = TypeAdapter(
+    Annotated[BackendMessage, Field(discriminator="type")]
+)
+_runner: TypeAdapter[RunnerMessage] = TypeAdapter(
+    Annotated[
+        Hello
+        | Telemetry
+        | RefuseGame
+        | Snapshot
+        | Move
+        | EngineInfo
+        | UciLog
+        | GameEnd
+        | GameAbort,
+        Field(discriminator="type"),
+    ]
+)
+
+
+def parse_backend(text: str | bytes) -> BackendMessage | None:
+    try:
+        return _backend.validate_json(text)
+    except ValidationError:
+        return None
+
+
+def parse_runner(text: str | bytes) -> RunnerMessage | None:
+    try:
+        return _runner.validate_json(text)
+    except ValidationError:
+        return None

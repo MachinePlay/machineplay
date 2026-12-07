@@ -3,6 +3,7 @@ import io
 import os
 import re
 import tempfile
+from typing import cast
 from uuid import UUID
 
 import chess
@@ -24,11 +25,6 @@ from machineplay.uci import LOG_BATCH, LOG_INTERVAL, SearchState
 _LINE_RE = re.compile(r"\s(White|Black)\s(<---|--->)\s(.*?)\s*$")
 _GO_RE = re.compile(r"^go\b.*\bwtime\s+(\d+).*\bbtime\s+(\d+)")
 _BESTMOVE_RE = re.compile(r"^bestmove\s+([a-h][1-8][a-h][1-8][qrbn]?|0000)\b")
-
-
-def parse_tc(spec: str) -> tuple[float, float]:
-    base, _, inc = spec.partition("+")
-    return float(base), float(inc) if inc else 0.0
 
 
 def docker_run_args(ref: str, name: str, cpu: int) -> str:
@@ -136,47 +132,49 @@ class Game:
     def __init__(
         self,
         game_id: UUID,
-        white: schemas.EngineConfig,
-        black: schemas.EngineConfig,
-        tc: str,
-        queue: asyncio.Queue[schemas.ClientCommand],
+        white: schemas.EngineImage,
+        black: schemas.EngineImage,
+        base: float,
+        increment: float,
+        queue: asyncio.Queue[schemas.RunnerMessage],
         slot: int,
         opening: list[str] | None = None,
     ):
         self.game_id = game_id
         self.white = white
         self.black = black
-        self.tc = tc
+        self.base = base
+        self.increment = increment
+        self.tc = f"{base:g}+{increment:g}"
         self.slot = slot
         self.opening = opening or []
         self.log = log.Log(f"game {log.short(game_id)}")
-        self.queue: asyncio.Queue[schemas.ClientCommand] = queue
+        self.queue: asyncio.Queue[schemas.RunnerMessage] = queue
         self.san_moves: list[str] = []
         # Parallel to san_moves: what the mover's search reported, or None.
         self.evals: list[schemas.SearchInfo | None] = []
         self.clocks: dict[chess.Color, float] = {chess.WHITE: 0.0, chess.BLACK: 0.0}
-        self.result: str | None = None
-        self.status: schemas.GameStatus = schemas.GameStatus.PLAYING
         self.board = chess.Board()
         self.task = asyncio.create_task(self.play_game())
 
-    def snapshot(self) -> schemas.FenEvent:
-        return schemas.FenEvent(
+    def snapshot(self) -> schemas.Snapshot:
+        return schemas.Snapshot(
+            game_id=self.game_id,
             fen=self.board.fen(),
-            ply=self.board.ply(),
-            white_name=self.white.name,
-            black_name=self.black.name,
-            moves=list(self.san_moves),
+            san=list(self.san_moves),
             evals=list(self.evals),
             white_clock=self.clocks[chess.WHITE],
             black_clock=self.clocks[chess.BLACK],
-            result=self.result,
-            status=self.status,
-            game_id=self.game_id,
         )
 
-    async def send_server(self, event: schemas.GameStreamEvent) -> None:
-        await self.queue.put(schemas.GameEvent(game_id=self.game_id, event=event))
+    async def send_server(self, message: schemas.RunnerMessage) -> None:
+        await self.queue.put(message)
+
+    async def abort(self, code: schemas.AbortCode, detail: str | None = None) -> None:
+        self.log.info(f"aborted: {code}" + (f" ({detail})" if detail else ""))
+        await self.send_server(
+            schemas.GameAbort(game_id=self.game_id, code=code, detail=detail)
+        )
 
     async def _stream_log(
         self, log_path: str, proc: asyncio.subprocess.Process, inc: float
@@ -206,7 +204,9 @@ class Game:
                 and now - flushed_at < LOG_INTERVAL
             ):
                 return
-            await self.send_server(schemas.UciLogEvent(lines=list(pending)))
+            await self.send_server(
+                schemas.UciLog(game_id=self.game_id, lines=list(pending))
+            )
             pending.clear()
             flushed_at = now
 
@@ -253,7 +253,8 @@ class Game:
                     record(side, False, payload)
                 if state.should_send(info, now):
                     await self.send_server(
-                        schemas.EngineInfoEvent(
+                        schemas.EngineInfo(
+                            game_id=self.game_id,
                             side="white" if side == chess.WHITE else "black",
                             ply=self.board.ply(),
                             info=info,
@@ -287,6 +288,7 @@ class Game:
                 if go_wtime is not None:
                     self.clocks[chess.WHITE] = go_wtime
 
+            ply = self.board.ply()
             san = self.board.san(move)
             self.board.push(move)
             self.san_moves.append(san)
@@ -294,13 +296,12 @@ class Game:
             go_loop_time = None
 
             await self.send_server(
-                schemas.MoveEvent(
+                schemas.Move(
+                    game_id=self.game_id,
+                    ply=ply,
                     uci=uci,
                     san=san,
-                    from_square=uci[:2],
-                    to_square=uci[2:4],
                     fen=self.board.fen(),
-                    ply=self.board.ply(),
                     white_clock=self.clocks[chess.WHITE],
                     black_clock=self.clocks[chess.BLACK],
                     analysis=state.info,
@@ -324,33 +325,16 @@ class Game:
                 await flush_log()
 
     async def play_game(self) -> None:
-        base, inc = parse_tc(self.tc)
+        base, inc = self.base, self.increment
         # fastchess pre-adds the first increment to each engine's starting clock
         self.clocks = {chess.WHITE: base + inc, chess.BLACK: base + inc}
-
-        await self.send_server(
-            schemas.GameStartEvent(
-                white_name=self.white.name,
-                black_name=self.black.name,
-                game_id=self.game_id,
-            )
-        )
 
         # fastchess plays the opening without reporting it, so replay it here.
         try:
             book_pgn = opening_pgn(self.opening) if self.opening else None
         except ValueError as exc:
             self.log.error(f"bad opening line: {exc}")
-            self.status = schemas.GameStatus.ABORTED
-            self.result = "*"
-            await self.send_server(
-                schemas.GameEndEvent(
-                    result="*",
-                    pgn=None,
-                    status=schemas.GameStatus.ABORTED,
-                    reason="invalid opening line",
-                )
-            )
+            await self.abort(schemas.AbortCode.INVALID_OPENING)
             return
         for uci in self.opening:
             move = chess.Move.from_uci(uci)
@@ -367,16 +351,7 @@ class Game:
         for ref in dict.fromkeys((white_ref, black_ref)):
             if (err := await docker_pull(ref, self.log)) is not None:
                 self.log.error(f"pull failed for {ref}: {err}")
-                self.status = schemas.GameStatus.ABORTED
-                self.result = "*"
-                await self.send_server(
-                    schemas.GameEndEvent(
-                        result="*",
-                        pgn=None,
-                        status=schemas.GameStatus.ABORTED,
-                        reason="image pull failed",
-                    )
-                )
+                await self.abort(schemas.AbortCode.IMAGE_PULL_FAILED)
                 return
 
         pgn_text = ""
@@ -463,16 +438,7 @@ class Game:
             except TimeoutError:
                 self.log.error(f"exceeded wallclock ({wallclock:.0f}s)")
                 await _kill_fastchess()
-                self.status = schemas.GameStatus.ABORTED
-                self.result = "*"
-                await self.send_server(
-                    schemas.GameEndEvent(
-                        result="*",
-                        pgn=None,
-                        status=schemas.GameStatus.ABORTED,
-                        reason="wallclock timeout",
-                    )
-                )
+                await self.abort(schemas.AbortCode.WALLCLOCK_TIMEOUT)
                 return
             except asyncio.CancelledError:
                 await _kill_fastchess()
@@ -487,35 +453,33 @@ class Game:
                 if os.path.exists(log_path):
                     self.log.error("engine log tail:\n" + _log_excerpt(log_path))
 
-            reason: str | None = None
             if os.path.exists(pgn_path):
                 with open(pgn_path) as f:
                     pgn_text = f.read()
-            # fastchess writes an empty PGN when it aborts before the first move.
-            game_obj = (
-                chess.pgn.read_game(io.StringIO(pgn_text)) if pgn_text.strip() else None
+        # fastchess writes an empty PGN when it aborts before the first move.
+        game_obj = (
+            chess.pgn.read_game(io.StringIO(pgn_text)) if pgn_text.strip() else None
+        )
+        result = game_obj.headers.get("Result") if game_obj is not None else None
+        if game_obj is None or result not in ("1-0", "0-1", "1/2-1/2"):
+            # An engine fault, not a result: abort, with fastchess's diagnosis.
+            self.log.warning("fastchess produced no result")
+            await self.abort(
+                schemas.AbortCode.ENGINE_FAILED,
+                fault or "engine did not finish the game",
             )
-            if game_obj is not None:
-                self.result = game_obj.headers.get("Result", "*")
-                reason = termination(game_obj)
-                self.status = schemas.GameStatus.ENDED
-            else:
-                # An engine fault, not a result: abort, with fastchess's diagnosis.
-                self.log.warning("fastchess produced no usable PGN")
-                self.result = "*"
-                pgn_text = ""
-                reason = fault or "engine did not finish the game"
-                self.status = schemas.GameStatus.ABORTED
+            return
 
+        reason = termination(game_obj)
         self.log.info(
-            f"{self.status} result={self.result} plies={self.board.ply()}"
+            f"ended {result} plies={self.board.ply()}"
             + (f" ({reason})" if reason else "")
         )
         await self.send_server(
-            schemas.GameEndEvent(
-                result=self.result,
-                pgn=pgn_text or None,
-                status=self.status,
-                reason=reason,
+            schemas.GameEnd(
+                game_id=self.game_id,
+                result=cast(schemas.Result, result),
+                termination=reason,
+                pgn=pgn_text,
             )
         )

@@ -26,46 +26,36 @@ from machineplay.game import Game
 _RETRYABLE = (OSError, ConnectionClosed, InvalidHandshake, TimeoutError)
 
 
-class _Terminated(Exception):
-    """The server sent 'exit': stop for good."""
-
-
-def _abort_event(game_id: UUID, reason: str) -> schemas.GameEvent:
-    return schemas.GameEvent(
-        game_id=game_id,
-        event=schemas.GameEndEvent(
-            result="*",
-            pgn=None,
-            status=schemas.GameStatus.ABORTED,
-            reason=reason,
-        ),
-    )
-
-
 def _game_done(
     task: asyncio.Task[None],
     game_id: UUID,
     games: dict[UUID, "Game"],
     free_slots: set[int],
-    scheduled_commands: asyncio.Queue[schemas.ClientCommand],
+    outbox: asyncio.Queue[schemas.RunnerMessage],
 ) -> None:
-    """Drop a finished game, reporting an end if it was cancelled or crashed;
+    """Drop a finished game, reporting an abort if it was cancelled or crashed;
     otherwise the backend's game would stay 'playing' forever."""
     if (game := games.pop(game_id, None)) is not None:
         free_slots.add(game.slot)
     if task.cancelled():
-        scheduled_commands.put_nowait(_abort_event(game_id, "stopped on runner"))
+        outbox.put_nowait(
+            schemas.GameAbort(game_id=game_id, code=schemas.AbortCode.STOPPED)
+        )
         return
     if (exc := task.exception()) is None:
         return
     log.error(f"game {log.short(game_id)} crashed: {exc!r}")
     # A missing dependency has a precise message; anything else is a bug.
-    reason = (
+    detail = (
         str(exc)
         if isinstance(exc, proc.CommandNotFound)
         else f"runner error: {type(exc).__name__}"
     )
-    scheduled_commands.put_nowait(_abort_event(game_id, reason))
+    outbox.put_nowait(
+        schemas.GameAbort(
+            game_id=game_id, code=schemas.AbortCode.RUNNER_ERROR, detail=detail
+        )
+    )
 
 
 def _load_token() -> str | None:
@@ -85,17 +75,17 @@ async def connect_backend_ws(
     log.info(f"connecting to {BACKEND_URL}")
     headers = {"Authorization": f"Bearer {token}"}
     async with connect(BACKEND_URL, ssl=ssl_ctx, additional_headers=headers) as ws:
-        intro = schemas.Introduction(
+        hello = schemas.Hello(
             runner_id=RUNNER_ID,
             name=socket.gethostname(),
             max_games=MAX_GAMES,
             hardware=hardware.read_hardware(),
         )
-        await ws.send(intro.model_dump_json())
-        log.info(f"connected as runner '{intro.name}' ({RUNNER_ID})")
+        await ws.send(hello.model_dump_json())
+        log.info(f"connected as runner '{hello.name}' ({RUNNER_ID})")
         on_connected()
 
-        scheduled_commands: asyncio.Queue[schemas.ClientCommand] = asyncio.Queue()
+        outbox: asyncio.Queue[schemas.RunnerMessage] = asyncio.Queue()
         games: dict[UUID, Game] = {}
         # Slots double as core assignments (see game.docker_run_args).
         free_slots: set[int] = set(range(MAX_GAMES))
@@ -103,37 +93,35 @@ async def connect_backend_ws(
         async def receiver() -> None:
             while True:
                 text = await ws.recv()
-                cmd: schemas.ServerCommandType = schemas.server_adapter.validate_json(
-                    text
-                )
+                message = schemas.parse_backend(text)
+                if message is None:
+                    log.warning(f"skipped an unknown message: {text[:200]!r}")
+                    continue
 
-                match cmd:
-                    case schemas.StartGame(
-                        game_id=game_id,
-                        white=white,
-                        black=black,
-                        tc=tc,
-                        opening=opening,
-                    ):
+                match message:
+                    case schemas.StartGame(game_id=game_id) as start:
                         if not free_slots:
                             log.warning(
                                 f"refusing game {log.short(game_id)}: at capacity "
                                 f"({len(games)}/{MAX_GAMES} games)"
                             )
-                            await scheduled_commands.put(
-                                _abort_event(game_id, "runner at capacity")
+                            await outbox.put(
+                                schemas.RefuseGame(
+                                    game_id=game_id, reason="runner at capacity"
+                                )
                             )
                             continue
                         slot = min(free_slots)
                         free_slots.remove(slot)
                         game = Game(
                             game_id,
-                            white,
-                            black,
-                            tc,
-                            scheduled_commands,
+                            start.white,
+                            start.black,
+                            start.base,
+                            start.increment,
+                            outbox,
                             slot,
-                            opening,
+                            start.opening,
                         )
                         games[game_id] = game
                         game.task.add_done_callback(
@@ -142,7 +130,7 @@ async def connect_backend_ws(
                                 game_id=game_id,
                                 games=games,
                                 free_slots=free_slots,
-                                scheduled_commands=scheduled_commands,
+                                outbox=outbox,
                             )
                         )
                     case schemas.StopGame(game_id=game_id):
@@ -153,22 +141,19 @@ async def connect_backend_ws(
                             )
                         else:
                             running.log.info("stopping (asked by the backend)")
-                            # The done-callback reports the aborted game end.
+                            # The done-callback reports the abort.
                             running.task.cancel()
-                    case schemas.Terminate():
-                        log.info("backend asked this runner to exit")
-                        raise _Terminated
 
         async def sender() -> None:
             while True:
-                cmd = await scheduled_commands.get()
-                await ws.send(cmd.model_dump_json())
+                message = await outbox.get()
+                await ws.send(message.model_dump_json())
 
         async def telemetry() -> None:
             hardware.prime_cpu_percent()
             while True:
                 await asyncio.sleep(TELEMETRY_INTERVAL)
-                await scheduled_commands.put(hardware.read_telemetry())
+                await outbox.put(hardware.read_telemetry())
 
         recv_task = asyncio.create_task(receiver())
         send_task = asyncio.create_task(sender())
@@ -217,9 +202,6 @@ async def run_forever() -> None:
         try:
             await connect_backend_ws(ssl_ctx, token, on_connected)
             return  # only on a clean close
-        except _Terminated:
-            log.info("terminated by the backend")
-            return
         except InvalidStatus as exc:
             # A rejected token won't start working on retry.
             if exc.response.status_code in (401, 403):
