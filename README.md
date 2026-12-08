@@ -46,6 +46,8 @@ machineplay upload
 `upload` asks for an engine name and a version. Uploading under the same
 **name** adds a version to that engine, so keep it stable and leave release
 numbers out of it. Your engine ends up at `machineplay.org/<you>/<engine>`.
+A version's release date, which orders the versions, is the upload day unless
+you pass `--released YYYY-MM-DD` (for uploading an old release).
 
 Runners are `linux/amd64`, so `upload` builds for that; on Apple Silicon docker
 emulates, which is slower. Don't pin a different platform with

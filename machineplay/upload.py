@@ -7,7 +7,7 @@ import json
 import platform
 import re
 import subprocess
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from machineplay import api, credentials, log, proc
@@ -117,10 +117,11 @@ def _read_engine_name() -> str:
     emulated = _emulated()
     timeout = UCI_TIMEOUT or (_UCI_TIMEOUT_EMULATED if emulated else _UCI_TIMEOUT)
     try:
-        result = proc.run(
+        output = proc.converse(
             ["docker", "run", "--rm", "-i", *_PLATFORM_ARGS, LOCAL_TAG],
-            stdin_text="uci\nquit\n",
-            capture=True,
+            "uci",
+            "uciok",
+            "quit",
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
@@ -135,7 +136,7 @@ def _read_engine_name() -> str:
                 "need MACHINEPLAY_UCI_TIMEOUT raised"
             )
         log.die(f"the engine did not answer `uci` within {timeout:.0f}s.", *hints)
-    match = _ID_NAME_RE.search(result.stdout)
+    match = _ID_NAME_RE.search(output)
     if match:
         return match.group(1).strip()
     hints = [
@@ -144,9 +145,9 @@ def _read_engine_name() -> str:
     ]
     # A startup crash prints its traceback here, and a foreign `FROM
     # --platform=…` base shows up as `exec format error`.
-    if noise := _tail(result.stderr or result.stdout):
+    if noise := _tail(output):
         hints.append(f"the container said: {noise}")
-        if "exec format error" in result.stderr:
+        if "exec format error" in output:
             hints.append(
                 f"that means the executable inside the image isn't "
                 f"{ENGINE_PLATFORM} — check for a `FROM --platform=…` line in "
@@ -212,7 +213,7 @@ def _ask_version(default: str) -> str:
         log.info(f"suggestion: {_sanitize_tag(version)}")
 
 
-def do_upload() -> None:
+def do_upload(released: date | None = None) -> None:
     creds = credentials.load()
     if creds is None:
         log.die("not logged in.", "run `machineplay login` first")
@@ -270,7 +271,7 @@ def do_upload() -> None:
     log.info(f"registering {repository}:{version} ({digest[:19]}…)")
     try:
         result = api.register_engine(
-            creds.token, name, version, repository, digest, _image_size()
+            creds.token, name, version, repository, digest, _image_size(), released
         )
     except api.ApiError as exc:
         log.die(f"the API rejected the upload: {exc}")

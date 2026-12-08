@@ -1,6 +1,7 @@
 """Thin HTTP client for the machineplay REST API (CLI login/upload)."""
 
 import contextlib
+from datetime import date
 from typing import Any, cast
 
 import httpx
@@ -52,17 +53,21 @@ def register_engine(
     repository: str,
     digest: str,
     size_bytes: int,
+    released: date | None = None,
 ) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "name": name,
+        "version": version,
+        "repository": repository,
+        "digest": digest,
+        "size_bytes": size_bytes,
+    }
+    if released is not None:
+        body["released_on"] = released.isoformat()
     return _request(
         "POST",
         "/engine/register",
         token,
-        json={
-            "name": name,
-            "version": version,
-            "repository": repository,
-            "digest": digest,
-            "size_bytes": size_bytes,
-        },
+        json=body,
         timeout=30.0,
     )

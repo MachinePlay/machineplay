@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import sys
 import webbrowser
+from datetime import date
 
 from machineplay import __version__, api, credentials, log, play, proc, upload
 from machineplay.client import run_forever
@@ -98,8 +99,8 @@ def cmd_whoami(_args: argparse.Namespace) -> None:
     print(creds.login)
 
 
-def cmd_upload(_args: argparse.Namespace) -> None:
-    upload.do_upload()
+def cmd_upload(args: argparse.Namespace) -> None:
+    upload.do_upload(args.released)
 
 
 def cmd_play(args: argparse.Namespace) -> None:
@@ -132,7 +133,15 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("login", help="authenticate this machine with an API token")
     sub.add_parser("logout", help="forget saved credentials")
     sub.add_parser("whoami", help="show the logged-in user")
-    sub.add_parser("upload", help="build & upload the engine in the current directory")
+    upload_parser = sub.add_parser(
+        "upload", help="build & upload the engine in the current directory"
+    )
+    upload_parser.add_argument(
+        "--released",
+        type=date.fromisoformat,
+        metavar="YYYY-MM-DD",
+        help="the version's release date (default: today)",
+    )
     sub.add_parser(
         "play",
         help="play your engine on the website",

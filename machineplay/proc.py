@@ -3,6 +3,7 @@ raises :class:`CommandNotFound` with an install hint."""
 
 import asyncio
 import subprocess
+import threading
 from collections.abc import Sequence
 
 from machineplay import log
@@ -49,6 +50,65 @@ def run(
         )
     except FileNotFoundError:
         raise CommandNotFound(argv[0]) from None
+
+
+def converse(
+    argv: Sequence[str],
+    send: str,
+    until: str,
+    then: str,
+    *,
+    timeout: float,
+    logger: log.Log = log.root,
+) -> str:
+    """Send ``send``, wait for a line ``until``, then send ``then`` and return
+    the child's output (stdout and stderr). Unlike ``run``'s one-shot stdin, an
+    engine can't read ``quit`` before it has answered ``uci``.
+
+    Raises ``subprocess.TimeoutExpired`` if ``until`` doesn't come in time.
+    """
+    logger.cmd(argv)
+    try:
+        child = subprocess.Popen(
+            list(argv),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+    except FileNotFoundError:
+        raise CommandNotFound(argv[0]) from None
+    assert child.stdin is not None and child.stdout is not None
+    stdout = child.stdout
+    lines: list[str] = []
+    answered = threading.Event()
+
+    def read() -> None:
+        for line in stdout:
+            lines.append(line)
+            if line.strip() == until:
+                answered.set()
+        answered.set()
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    try:
+        child.stdin.write(send + "\n")
+        child.stdin.flush()
+        if not answered.wait(timeout):
+            raise subprocess.TimeoutExpired(list(argv), timeout)
+        child.stdin.write(then + "\n")
+        child.stdin.close()
+        child.wait(timeout=5)
+    except (BrokenPipeError, subprocess.TimeoutExpired) as exc:
+        if isinstance(exc, subprocess.TimeoutExpired) and not answered.is_set():
+            raise
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+        reader.join(timeout=5)
+    return "".join(lines)
 
 
 async def start(
