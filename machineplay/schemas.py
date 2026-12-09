@@ -15,7 +15,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-PROTOCOL = "1.2"
+PROTOCOL = "1.3"
 # The WebSocket close code for "don't reconnect"; the close reason says why.
 REFUSED = 4000
 
@@ -76,6 +76,8 @@ class EngineImage(BaseModel):
     # The runner pulls `<registry>/<repository>@<digest>`.
     repository: str
     digest: str
+    # 1.3: the container's memory limit in MiB, swap included. Absent: 512.
+    memory_mb: int | None = None
 
 
 class StartGame(BaseModel):
@@ -117,6 +119,9 @@ class Hello(ClientHello):
     games: list[UUID] = Field(default_factory=list)
     # 1.2: it is draining, as a `draining` message would say.
     draining: bool = False
+    # 1.3: MiB its engines may hold together. The backend starts a game only if
+    # both engines' limits fit in what its other games leave.
+    engine_memory_mb: int | None = None
 
 
 class Draining(BaseModel):

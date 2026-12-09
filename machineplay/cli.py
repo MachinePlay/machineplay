@@ -9,6 +9,7 @@ from machineplay.client import run_forever
 from machineplay.config import (
     AVAILABLE_CPUS,
     BACKEND_URL,
+    ENGINE_MEMORY_MB,
     FASTCHESS_PATH,
     MAX_GAMES,
     REGISTRY_HOST,
@@ -36,6 +37,7 @@ def cmd_runner(_args: argparse.Namespace) -> None:
     log.info(f"backend:   {BACKEND_URL}")
     log.info(f"registry:  {REGISTRY_HOST}")
     log.info(f"max games: {MAX_GAMES} (pinned to cores {AVAILABLE_CPUS})")
+    log.info(f"engine memory: {ENGINE_MEMORY_MB} MiB in all")
     _preflight()
     try:
         asyncio.run(run_forever())

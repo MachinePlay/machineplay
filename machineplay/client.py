@@ -13,6 +13,7 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidSta
 from machineplay import __version__, credentials, hardware, log, proc, schemas
 from machineplay.config import (
     BACKEND_URL,
+    ENGINE_MEMORY_MB,
     MAX_GAMES,
     RECONNECT_BASE,
     RECONNECT_FAST_FOR,
@@ -189,6 +190,7 @@ async def connect_backend_ws(
             runner_id=RUNNER_ID,
             name=socket.gethostname(),
             max_games=MAX_GAMES,
+            engine_memory_mb=ENGINE_MEMORY_MB,
             hardware=hardware.read_hardware(),
             games=games.listed(),
             draining=games.draining,

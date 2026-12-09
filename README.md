@@ -112,7 +112,8 @@ All from the environment; the defaults point at production.
 | `MACHINEPLAY_PLATFORM` | `linux/amd64` | platform `upload` builds engines for |
 | `MACHINEPLAY_UCI_TIMEOUT` | 30s, 120s emulated | seconds `upload` waits for `uci` |
 | `FASTCHESS_PATH` | `fastchess` | fastchess binary |
-| `ENGINE_MEMORY` / `ENGINE_CPUS` | `512m` / `1` | per-engine container limits |
+| `ENGINE_MEMORY_MB` | RAM − 1 GiB | MiB the engines may hold at once; each game's creator sets each engine's own limit |
+| `ENGINE_CPUS` | `1` | per-engine CPU limit |
 | `PULL_TIMEOUT` | `600` | seconds before a stuck `docker pull` gives up |
 | `NO_COLOR` | — | set to disable coloured output |
 

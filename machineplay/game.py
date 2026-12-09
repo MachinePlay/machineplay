@@ -13,8 +13,8 @@ import chess.pgn
 from machineplay import log, proc, schemas
 from machineplay.config import (
     AVAILABLE_CPUS,
+    DEFAULT_ENGINE_MEMORY_MB,
     ENGINE_CPUS,
-    ENGINE_MEMORY,
     FASTCHESS_PATH,
     PULL_TIMEOUT,
     RUNNER_ID,
@@ -34,16 +34,19 @@ _BESTMOVE_RE = re.compile(r"^bestmove\s+([a-h][1-8][a-h][1-8][qrbn]?|0000)\b")
 CONTAINER_LABEL = "org.machineplay.runner"
 
 
-def docker_run_args(ref: str, name: str, cpu: int) -> str:
+def docker_run_args(ref: str, name: str, cpu: int, memory_mb: int | None) -> str:
     """fastchess `args=` running the engine as a sandboxed container.
 
-    Named so an aborted game can force-remove it. Both engines share one core:
-    with Ponder off only the side to move computes.
+    Named so an aborted game can force-remove it, and kept once it exits, until
+    `out_of_memory` has asked docker why. Both engines share one core: with
+    Ponder off only the side to move computes. Swap counts against the memory
+    limit, or an engine could hold twice what the backend budgeted.
     """
+    memory = f"{memory_mb or DEFAULT_ENGINE_MEMORY_MB}m"
     return (
-        f"run --rm -i --network none --name {name} "
-        f"--label {CONTAINER_LABEL}={RUNNER_ID} "
-        f"--cpuset-cpus {cpu} --memory {ENGINE_MEMORY} --cpus {ENGINE_CPUS} "
+        f"run -i --network none --name {name} "
+        f"--label {CONTAINER_LABEL}={RUNNER_ID} --cpuset-cpus {cpu} "
+        f"--memory {memory} --memory-swap {memory} --cpus {ENGINE_CPUS} "
         f"--cap-drop ALL --security-opt no-new-privileges {ref}"
     )
 
@@ -135,6 +138,22 @@ async def docker_rm(*names: str, logger: log.Log = log.root) -> None:
         logger=logger,
     )
     await child.wait()
+
+
+async def out_of_memory(*names: str, logger: log.Log = log.root) -> set[str]:
+    """Those of the exited containers the kernel killed at their memory limit."""
+    child = await proc.start(
+        ["docker", "inspect", "-f", "{{.Name}} {{.State.OOMKilled}}", *names],
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        logger=logger,
+    )
+    out, _ = await child.communicate()
+    return {
+        name.lstrip("/")
+        for name, killed in (line.split() for line in out.decode().splitlines())
+        if killed == "true"
+    }
 
 
 async def remove_leftover_containers() -> None:
@@ -394,11 +413,11 @@ class Game:
                 FASTCHESS_PATH,
                 "-engine",
                 "cmd=docker",
-                f"args={docker_run_args(white_ref, white_container, cpu)}",
+                f"args={docker_run_args(white_ref, white_container, cpu, self.white.memory_mb)}",
                 "name=White",
                 "-engine",
                 "cmd=docker",
-                f"args={docker_run_args(black_ref, black_container, cpu)}",
+                f"args={docker_run_args(black_ref, black_container, cpu, self.black.memory_mb)}",
                 "name=Black",
                 "-each",
                 f"tc={self.tc}",
@@ -466,6 +485,20 @@ class Game:
                 # is about to take it away.
                 if os.path.exists(log_path):
                     self.log.error("engine log tail:\n" + _log_excerpt(log_path))
+                # What fastchess saw of it is only a silent engine.
+                killed = await out_of_memory(
+                    white_container, black_container, logger=self.log
+                )
+                for side, engine, container in (
+                    ("White", self.white, white_container),
+                    ("Black", self.black, black_container),
+                ):
+                    if container in killed:
+                        limit = engine.memory_mb or DEFAULT_ENGINE_MEMORY_MB
+                        fault = f"{side} ran out of memory at its {limit} MB limit"
+                        self.log.error(fault)
+                        break
+            await docker_rm(white_container, black_container, logger=self.log)
 
             if os.path.exists(pgn_path):
                 with open(pgn_path) as f:

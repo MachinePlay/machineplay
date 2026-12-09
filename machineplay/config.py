@@ -4,6 +4,7 @@ import ssl
 from uuid import UUID, uuid4
 
 import certifi
+import psutil
 
 from machineplay.credentials import config_dir
 
@@ -42,7 +43,13 @@ ENGINE_PLATFORM = os.environ.get("MACHINEPLAY_PLATFORM", "linux/amd64")
 _uci_timeout = os.environ.get("MACHINEPLAY_UCI_TIMEOUT")
 UCI_TIMEOUT = float(_uci_timeout) if _uci_timeout else None
 
-ENGINE_MEMORY = os.environ.get("ENGINE_MEMORY", "512m")
+# MiB all engine containers may hold at once; the host keeps the rest.
+ENGINE_MEMORY_MB = int(
+    os.environ.get("ENGINE_MEMORY_MB")
+    or max(0, psutil.virtual_memory().total // 2**20 - 1024)
+)
+# A start_game from a backend before protocol 1.3 names no limit.
+DEFAULT_ENGINE_MEMORY_MB = 512
 ENGINE_CPUS = os.environ.get("ENGINE_CPUS", "1")
 
 
