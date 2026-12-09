@@ -15,7 +15,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-PROTOCOL = "1.3"
+PROTOCOL = "1.4"
 # The WebSocket close code for "don't reconnect"; the close reason says why.
 REFUSED = 4000
 
@@ -70,6 +70,13 @@ class HardwareInfo(BaseModel):
     ram_total_bytes: int
 
 
+class UciOption(BaseModel):
+    """Sent as `setoption name <name> value <value>` before the game."""
+
+    name: str
+    value: str
+
+
 class EngineImage(BaseModel):
     # For the runner's logs only.
     name: str
@@ -78,6 +85,8 @@ class EngineImage(BaseModel):
     digest: str
     # 1.3: the container's memory limit in MiB, swap included. Absent: 512.
     memory_mb: int | None = None
+    # 1.4: set before the game; an option the engine rejects aborts it.
+    options: list[UciOption] = Field(default_factory=list)
 
 
 class StartGame(BaseModel):
@@ -209,6 +218,7 @@ class AbortCode(StrEnum):
     IMAGE_PULL_FAILED = "image_pull_failed"
     WALLCLOCK_TIMEOUT = "wallclock_timeout"
     ENGINE_FAILED = "engine_failed"
+    INVALID_OPTION = "invalid_option"
     RUNNER_ERROR = "runner_error"
 
 

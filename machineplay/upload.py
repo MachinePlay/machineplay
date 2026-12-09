@@ -12,6 +12,7 @@ from pathlib import Path
 
 from machineplay import api, credentials, log, proc
 from machineplay.config import ENGINE_PLATFORM, REGISTRY_HOST, UCI_TIMEOUT, WEB_URL
+from machineplay.uci import EngineOption, parse_options
 
 LOCAL_TAG = "machineplay-local:latest"
 _ID_NAME_RE = re.compile(r"^id name (.+)$", re.MULTILINE)
@@ -111,9 +112,10 @@ def docker_logout() -> bool:
     return True
 
 
-def _read_engine_name() -> str:
-    """Smoke-test the image over UCI and return its `id name`. Not used as the
-    engine name: it usually embeds a release number ("Stockfish 17.1")."""
+def _smoke_test() -> tuple[str, list[EngineOption]]:
+    """Smoke-test the image over UCI and return its `id name` and options. The
+    `id name` isn't used as the engine name: it usually embeds a release number
+    ("Stockfish 17.1")."""
     emulated = _emulated()
     timeout = UCI_TIMEOUT or (_UCI_TIMEOUT_EMULATED if emulated else _UCI_TIMEOUT)
     try:
@@ -138,7 +140,7 @@ def _read_engine_name() -> str:
         log.die(f"the engine did not answer `uci` within {timeout:.0f}s.", *hints)
     match = _ID_NAME_RE.search(output)
     if match:
-        return match.group(1).strip()
+        return match.group(1).strip(), parse_options(output)
     hints = [
         "the container must read UCI commands on stdin and reply on stdout",
         f"reproduce with: docker run --rm -i {' '.join(_PLATFORM_ARGS)} {LOCAL_TAG}",
@@ -246,7 +248,8 @@ def do_upload(released: date | None = None) -> None:
         )
 
     _check_platform()
-    log.info(f"UCI id name: {_read_engine_name()}")
+    engine_id, options = _smoke_test()
+    log.info(f"UCI id name: {engine_id}, {len(options)} option(s)")
 
     name = _ask_engine_name(_slugify(Path.cwd().name))
 
@@ -271,7 +274,14 @@ def do_upload(released: date | None = None) -> None:
     log.info(f"registering {repository}:{version} ({digest[:19]}…)")
     try:
         result = api.register_engine(
-            creds.token, name, version, repository, digest, _image_size(), released
+            creds.token,
+            name,
+            version,
+            repository,
+            digest,
+            _image_size(),
+            options,
+            released,
         )
     except api.ApiError as exc:
         log.die(f"the API rejected the upload: {exc}")

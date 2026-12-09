@@ -1,6 +1,9 @@
-"""Reading an engine's UCI output: `info` lines, and how much of it to pass on."""
+"""Reading an engine's UCI output: `option` and `info` lines, and how much of
+it to pass on."""
 
 from dataclasses import dataclass
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from machineplay import schemas
 
@@ -24,6 +27,71 @@ LOG_INFO_INTERVAL = 0.05
 # UCI lines are flushed at this many, or after this long.
 LOG_BATCH = 24
 LOG_INTERVAL = 0.3
+
+
+class EngineOption(BaseModel):
+    """An `option` line of the engine's reply to `uci`."""
+
+    # The backend's API returns it: see its `ResponseModel`.
+    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
+
+    name: str
+    # check, spin, combo, button or string; engines invent others.
+    type: str
+    default: str | None = None
+    min: int | None = None
+    max: int | None = None
+    vars: list[str] = Field(default_factory=list)
+
+
+_OPTION_KEYWORDS = {"type", "default", "min", "max", "var"}
+
+
+def parse_option(line: str) -> EngineOption | None:
+    """`option name <id> type <t> [default <x>] [min <x>] [max <x>] [var <x>]*`.
+    Only `type` ends a name, which may hold other keywords ("Max Depth")."""
+    tokens = line.split()
+    if len(tokens) < 3 or tokens[:2] != ["option", "name"]:
+        return None
+    fields: dict[str, list[str]] = {"name": []}
+    vars: list[list[str]] = []
+    key = "name"
+    for token in tokens[2:]:
+        if token in _OPTION_KEYWORDS and (key != "name" or token == "type"):
+            key = token
+            if key == "var":
+                vars.append([])
+            else:
+                fields[key] = []
+        elif key == "var":
+            vars[-1].append(token)
+        else:
+            fields[key].append(token)
+    name = " ".join(fields["name"])
+    kind = " ".join(fields.get("type", []))
+    if not name or not kind:
+        return None
+    default = " ".join(fields["default"]) if "default" in fields else None
+    return EngineOption(
+        name=name,
+        type=kind,
+        default="" if default == "<empty>" else default,
+        min=_int(fields.get("min")),
+        max=_int(fields.get("max")),
+        vars=[" ".join(v) for v in vars],
+    )
+
+
+def _int(tokens: list[str] | None) -> int | None:
+    try:
+        return int(tokens[0]) if tokens else None
+    except ValueError:
+        return None
+
+
+def parse_options(output: str) -> list[EngineOption]:
+    """Every option an engine's reply to `uci` declares, in its order."""
+    return [o for line in output.splitlines() if (o := parse_option(line))]
 
 
 def parse_info(payload: str) -> schemas.SearchInfo | None:

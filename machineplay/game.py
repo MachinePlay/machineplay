@@ -27,6 +27,12 @@ from machineplay.uci import LOG_BATCH, LOG_INTERVAL, SearchState
 _LINE_RE = re.compile(r"\s(White|Black)\s(<---|--->)\s(.*?)\s*$")
 _GO_RE = re.compile(r"^go\b.*\bwtime\s+(\d+).*\bbtime\s+(\d+)")
 _BESTMOVE_RE = re.compile(r"^bestmove\s+([a-h][1-8][a-h][1-8][qrbn]?|0000)\b")
+# fastchess skips an option the engine rejects with only a warning.
+_OPTION_FAULT_RE = re.compile(
+    r"Warning; ((?:White|Black) doesn't have option (?P<missing>.+)"
+    r"|Invalid value for option (?P<invalid>.+?); .*"
+    r"|Failed to set option (?P<failed>.+?) with value .*)$"
+)
 
 
 # Marks this runner's containers, so the next start can sweep what a killed one
@@ -66,6 +72,15 @@ _FAULT_RE = re.compile(
 
 # The UCI transcript and flagged lines; a plain tail would be all bookkeeping.
 _TRACE_RE = re.compile(r"--->|<---|\[WARN|\[ERROR")
+
+
+def _rejected_option(line: str, chosen: set[str]) -> str | None:
+    """fastchess's warning about an option the game's creator chose, if `line` is
+    one. The runner's own `-each` options aren't the creator's to fix."""
+    if (m := _OPTION_FAULT_RE.search(line.rstrip())) is None:
+        return None
+    name = m["missing"] or m["invalid"] or m["failed"]
+    return m.group(1) if name.lower() in chosen else None
 
 
 def _log_excerpt(path: str, lines: int = 20) -> str:
@@ -196,6 +211,7 @@ class Game:
         self.evals: list[schemas.SearchInfo | None] = []
         self.clocks: dict[chess.Color, float] = {chess.WHITE: 0.0, chess.BLACK: 0.0}
         self.board = chess.Board()
+        self.option_fault: str | None = None
         self.task = asyncio.create_task(self.play_game())
 
     def snapshot(self) -> schemas.Snapshot:
@@ -258,11 +274,17 @@ class Game:
                 )
             )
 
+        chosen = {o.name.lower() for o in (*self.white.options, *self.black.options)}
+
         def on_line(line: str) -> None:
             nonlocal go_loop_time, go_wtime, go_btime
 
             parsed = _LINE_RE.search(line)
             if parsed is None:
+                if (fault := _rejected_option(line, chosen)) is not None:
+                    self.option_fault = self.option_fault or fault
+                    if proc.returncode is None:
+                        proc.kill()
                 return
             name, arrow, payload = parsed.groups()
             side = chess.WHITE if name == "White" else chess.BLACK
@@ -415,10 +437,12 @@ class Game:
                 "cmd=docker",
                 f"args={docker_run_args(white_ref, white_container, cpu, self.white.memory_mb)}",
                 "name=White",
+                *(f"option.{o.name}={o.value}" for o in self.white.options),
                 "-engine",
                 "cmd=docker",
                 f"args={docker_run_args(black_ref, black_container, cpu, self.black.memory_mb)}",
                 "name=Black",
+                *(f"option.{o.name}={o.value}" for o in self.black.options),
                 "-each",
                 f"tc={self.tc}",
                 "option.Ponder=false",
@@ -478,7 +502,9 @@ class Game:
                 raise
 
             fault: str | None = None
-            if fastchess.returncode != 0:
+            if self.option_fault is not None:
+                self.log.error(f"rejected option: {self.option_fault}")
+            elif fastchess.returncode != 0:
                 fault = _failure_reason(output) or _tail(errors) or "no output"
                 self.log.error(f"fastchess exited {fastchess.returncode}: {fault}")
                 # Only the trace log says what the engine got wrong, and tmpdir
@@ -500,6 +526,9 @@ class Game:
                         break
             await docker_rm(white_container, black_container, logger=self.log)
 
+            if self.option_fault is not None:
+                self.abort(schemas.AbortCode.INVALID_OPTION, self.option_fault)
+                return
             if os.path.exists(pgn_path):
                 with open(pgn_path) as f:
                     pgn_text = f.read()

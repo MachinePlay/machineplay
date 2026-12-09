@@ -7,6 +7,7 @@ from typing import Any, cast
 import httpx
 
 from machineplay.config import API_BASE_URL
+from machineplay.uci import EngineOption
 
 
 class ApiError(Exception):
@@ -53,6 +54,7 @@ def register_engine(
     repository: str,
     digest: str,
     size_bytes: int,
+    options: list[EngineOption],
     released: date | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
@@ -61,6 +63,7 @@ def register_engine(
         "repository": repository,
         "digest": digest,
         "size_bytes": size_bytes,
+        "options": [option.model_dump() for option in options],
     }
     if released is not None:
         body["released_on"] = released.isoformat()
