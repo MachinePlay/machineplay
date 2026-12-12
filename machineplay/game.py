@@ -166,7 +166,9 @@ async def out_of_memory(*names: str, logger: log.Log = log.root) -> set[str]:
     out, _ = await child.communicate()
     return {
         name.lstrip("/")
-        for name, killed in (line.split() for line in out.decode().splitlines())
+        for name, _, killed in (
+            line.partition(" ") for line in out.decode().splitlines()
+        )
         if killed == "true"
     }
 

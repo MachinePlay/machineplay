@@ -74,6 +74,7 @@ class Games:
 
     def detach(self) -> None:
         self._outbox = None
+        self._check_drained()
 
     def start(self, start: schemas.StartGame) -> None:
         game_id = start.game_id
@@ -120,7 +121,7 @@ class Games:
 
     def drain(self) -> None:
         """Take no new games, and set `drained` once every game has ended and
-        the backend has its result."""
+        the backend has its result, or can't be reached to take it."""
         self.draining = True
         self.send(schemas.Draining())
         if self.running:
@@ -131,7 +132,10 @@ class Games:
         self._check_drained()
 
     def _check_drained(self) -> None:
-        if self.draining and not self.running and not self.unacked:
+        # Offline, waiting for acks could be forever: a system shutdown stops the
+        # backend beside us. Reconnecting aborts the unacked games instead.
+        offline = self._outbox is None
+        if self.draining and not self.running and (not self.unacked or offline):
             self.drained.set()
 
     def _done(self, task: asyncio.Task[None], game_id: UUID) -> None:
